@@ -4,7 +4,7 @@ import { motion } from 'framer-motion';
 import {
   Users, Plus, Pencil, Trash2, Phone, Printer, CheckCircle2,
   AlertTriangle, Receipt, TrendingDown, ClipboardList, Layers,
-  FileBarChart, HandCoins, History, PiggyBank, Undo2, Truck,
+  FileBarChart, HandCoins, History, PiggyBank, Undo2,
 } from 'lucide-react';
 import { PageHeader } from '@/components/layout/PageHeader';
 import { SearchBar } from '@/components/ui/SearchBar';
@@ -25,8 +25,7 @@ import { VersementModal } from '@/components/shared/VersementModal';
 import { ClientStatementModal } from '@/components/shared/ClientStatementModal';
 import { ClientHistoryScreen } from '@/components/shared/ClientHistoryScreen';
 import { OldDebtModal } from '@/components/shared/OldDebtModal';
-import { VersementsListModal } from './VersementsListModal';
-import { PaidDeliveriesModal } from './PaidDeliveriesModal';
+import { ClientActivityModal } from './ClientActivityModal';
 import { RefundCreditModal } from '@/components/shared/RefundCreditModal';
 import { useClientStore } from '@/store/clientStore';
 import { useSalesStore } from '@/store/salesStore';
@@ -93,8 +92,8 @@ export default function ClientsPage() {
   const [view, setView] = useViewMode('clients');
   const [search, setSearch] = useState('');
   const [caOpen, setCaOpen] = useState(false);
-  const [versListOpen, setVersListOpen] = useState(false);
-  const [blPaidOpen, setBlPaidOpen] = useState(false);
+  const [activityOpen, setActivityOpen] = useState(false);
+  const [activityTab, setActivityTab] = useState<'versements' | 'bl'>('versements');
   const [caSearch, setCaSearch] = useState('');
   const [filter, setFilter] = useState<ClientFilter>('all');
   const [formOpen, setFormOpen] = useState(false);
@@ -421,11 +420,8 @@ export default function ClientsPage() {
             <Button variant="secondary" onClick={() => navigate('/commands')}>
               <ClipboardList size={18} /> Commandes
             </Button>
-            <Button variant="secondary" onClick={() => setVersListOpen(true)}>
-              <HandCoins size={18} /> Versements
-            </Button>
-            <Button variant="secondary" onClick={() => setBlPaidOpen(true)}>
-              <Truck size={18} /> BL payés / reste
+            <Button variant="secondary" onClick={() => { setActivityTab('versements'); setActivityOpen(true); }}>
+              <HandCoins size={18} /> Versements &amp; BL
             </Button>
             {can('clients', 'create') && (
               <Button variant="gold" onClick={() => { setEditing(null); setFormOpen(true); }}>
@@ -442,15 +438,23 @@ export default function ClientsPage() {
           <StatCard label="Chiffre d'affaires clients (annuelle)" value={globals.total} format="currency" icon={<Receipt size={22} />} index={0} accent="gold" />
         </div>
         <StatCard label="Dettes clients (annuelle)" value={globals.rest} format="currency" icon={<TrendingDown size={22} />} index={1} accent="rose" />
-        <div role="button" tabIndex={0} className="cursor-pointer" title="Voir la liste des versements"
-          onClick={() => setVersListOpen(true)} onKeyDown={(e) => { if (e.key === 'Enter') setVersListOpen(true); }}>
+        <div role="button" tabIndex={0} className="cursor-pointer" title="Voir la liste des versements et des bons de livraison"
+          onClick={() => { setActivityTab('versements'); setActivityOpen(true); }}
+          onKeyDown={(e) => { if (e.key === 'Enter') { setActivityTab('versements'); setActivityOpen(true); } }}>
           <StatCard label="Versements du jour" value={globals.versementsToday} format="currency" icon={<HandCoins size={22} />} index={2} accent="pistachio" />
         </div>
       </div>
 
-      <VersementsListModal open={versListOpen} onClose={() => setVersListOpen(false)} payments={payments} clients={clients} />
-
-      <PaidDeliveriesModal open={blPaidOpen} onClose={() => setBlPaidOpen(false)} deliveries={deliveries} commands={commands} clients={clients} />
+      <ClientActivityModal
+        key={activityTab}
+        open={activityOpen}
+        onClose={() => setActivityOpen(false)}
+        initialTab={activityTab}
+        payments={payments}
+        deliveries={deliveries}
+        commands={commands}
+        clients={clients}
+      />
 
       <Modal open={caOpen} onClose={() => { setCaOpen(false); setCaSearch(''); }} title="Chiffre d'affaires par client (annuelle)" size="lg">
         <div className="space-y-3">
