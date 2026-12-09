@@ -16,6 +16,45 @@ const FALLBACK_ANON_KEY =
 export const SUPABASE_URL = import.meta.env.VITE_SUPABASE_URL || FALLBACK_URL;
 export const SUPABASE_ANON_KEY = import.meta.env.VITE_SUPABASE_ANON_KEY || FALLBACK_ANON_KEY;
 
+/* ------------------------------------------------------------------------
+ * Heure du serveur Supabase.
+ *
+ * « Il y a combien de temps » (ex. pointeuse en ligne = vue il y a moins de
+ * 3 min) doit se calculer avec l'heure du SERVEUR : l'horloge de ce PC peut
+ * être décalée (fuseau horaire Windows, pile du BIOS, réglage manuel…) et un
+ * décalage de quelques minutes suffisait à afficher la pointeuse hors ligne.
+ * Le décalage est mesuré sur chaque réponse POST (jamais mise en cache) grâce
+ * à l'en-tête HTTP « Date », et précisément par la RPC pointeuse_status().
+ * ---------------------------------------------------------------------- */
+let clockOffsetMs = 0;
+let clockKnown = false;
+
+/** Mémorise l'heure du serveur `serverMs`, lue entre `sentAt` et `receivedAt` (horloge locale). */
+export function setServerClock(serverMs: number, sentAt: number, receivedAt: number, resolutionMs = 0): void {
+  if (!Number.isFinite(serverMs) || receivedAt < sentAt || receivedAt - sentAt > 10_000) return;
+  clockOffsetMs = serverMs + resolutionMs / 2 - (sentAt + receivedAt) / 2;
+  clockKnown = true;
+}
+/** Heure actuelle du serveur (ms) — l'heure locale tant qu'elle n'est pas connue. */
+export const serverNow = (): number => Date.now() + clockOffsetMs;
+/** true dès qu'une réponse du serveur a donné son heure. */
+export const serverClockKnown = (): boolean => clockKnown;
+/** Avance (+) ou retard (−) du serveur sur l'horloge de ce PC, en ms. */
+export const serverClockOffsetMs = (): number => clockOffsetMs;
+
+const clockAwareFetch: typeof fetch = async (input, init) => {
+  const sentAt = Date.now();
+  const res = await fetch(input, init);
+  try {
+    const method = (init?.method ?? (input instanceof Request ? input.method : 'GET')).toUpperCase();
+    const date = method === 'POST' ? res.headers.get('date') : null;
+    if (date) setServerClock(Date.parse(date), sentAt, Date.now(), 1000); // en-tête à la seconde près
+  } catch {
+    /* mesure facultative */
+  }
+  return res;
+};
+
 export const supabase: SupabaseClient = createClient(SUPABASE_URL, SUPABASE_ANON_KEY, {
   auth: {
     persistSession: true,
@@ -23,6 +62,7 @@ export const supabase: SupabaseClient = createClient(SUPABASE_URL, SUPABASE_ANON
     detectSessionInUrl: false,
     storageKey: 'altech-production-auth',
   },
+  global: { fetch: clockAwareFetch },
 });
 
 /** Row of `public.profiles` — the application identity of a logged-in user. */

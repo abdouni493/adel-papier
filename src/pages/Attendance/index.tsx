@@ -1,7 +1,7 @@
-import { useCallback, useEffect, useMemo, useState } from 'react';
+import { useCallback, useEffect, useMemo, useState, type ReactNode } from 'react';
 import {
   Fingerprint, Users, UserCheck, UserX, AlertTriangle, Wifi, WifiOff, RefreshCw,
-  Send, Copy, KeyRound, Settings2, Save, History, Eye, Trash2, Download, Printer,
+  Send, Copy, KeyRound, Settings2, Save, History, Eye, Trash2, Download, Printer, Stethoscope,
 } from 'lucide-react';
 import { PageHeader } from '@/components/layout/PageHeader';
 import { StatCard } from '@/components/shared/StatCard';
@@ -25,12 +25,22 @@ import {
 } from '@/lib/attendance';
 import { printDetailedReport } from '@/lib/reportPrint';
 import { formatCurrency, formatDateTime, todayISO } from '@/lib/utils';
+import {
+  ageMs, formatAge, isRecent, pointeuseLink, ONLINE_MS, type PointeuseLink, type PointeuseLinkState,
+} from '@/lib/pointeuseStatus';
+import { serverClockKnown, serverClockOffsetMs } from '@/lib/supabase';
 import { toast } from '@/components/ui/Toast';
-import type { AttendancePunch, AttendanceSettings } from '@/types';
+import type { AttendanceBridge, AttendancePunch, AttendanceSettings } from '@/types';
 
 type Tab = 'today' | 'month' | 'journal' | 'device' | 'settings';
 
-const ONLINE_MS = 3 * 60 * 1000;
+const LINK_BADGE: Record<PointeuseLinkState, { label: string; variant: 'success' | 'warning' | 'neutral' }> = {
+  online: { label: 'Pointeuse connectée', variant: 'success' },
+  device: { label: 'Pointeuse hors ligne', variant: 'warning' },
+  bridge: { label: 'Passerelle (PC) hors ligne', variant: 'warning' },
+  offline: { label: 'Pointeuse hors ligne', variant: 'warning' },
+  never: { label: 'Pointeuse non connectée', variant: 'neutral' },
+};
 
 export default function AttendancePage() {
   const { can, isAdmin } = usePermissions();
@@ -38,7 +48,7 @@ export default function AttendancePage() {
   const store = useSettingsStore((s) => s.settings);
   const {
     ready, settings, devices, commands, loadMeta, fetchPunches, queueCommands, clearCommands,
-    saveSettings, getToken, regenerateToken,
+    saveSettings, getToken, regenerateToken, bridge, statusRpc, changedAt, devicesError,
   } = useAttendanceStore();
 
   const [tab, setTab] = useState<Tab>('today');
@@ -104,7 +114,10 @@ export default function AttendancePage() {
     return { w, sum, pay: attendancePay(w, sum, settings) };
   }), [tracked, month, monthPunches, settings]);
 
-  const online = devices.some((d) => d.lastSeen && Date.now() - new Date(d.lastSeen).getTime() < ONLINE_MS);
+  // en ligne / hors ligne : calculé à l'heure du serveur (pas avec l'horloge de ce PC)
+  const link = pointeuseLink(devices, bridge, changedAt);
+  const online = link.state === 'online';
+  const linkBadge = LINK_BADGE[link.state];
 
   const syncAll = async () => {
     if (!tracked.length) { toast.error("Aucun employé n'a de N° pointeuse"); return; }
@@ -170,9 +183,11 @@ export default function AttendancePage() {
         subtitle={`${tracked.length} employé(s) suivis · horaires ${settings.workStart} → ${settings.workEnd}`}
         actions={
           <div className="flex items-center gap-2">
-            <Badge variant={online ? 'success' : 'warning'} className="gap-1">
-              {online ? <Wifi size={12} /> : <WifiOff size={12} />} {online ? 'Pointeuse connectée' : 'Pointeuse hors ligne'}
-            </Badge>
+            <button type="button" onClick={() => setTab('device')} title="Voir l'état de la connexion">
+              <Badge variant={linkBadge.variant} className="gap-1 cursor-pointer">
+                {online ? <Wifi size={12} /> : <WifiOff size={12} />} {linkBadge.label}
+              </Badge>
+            </button>
             <Button variant="secondary" size="sm" onClick={() => void refresh()} disabled={loading}>
               <RefreshCw size={14} className={loading ? 'animate-spin' : ''} /> Actualiser
             </Button>
@@ -344,6 +359,8 @@ export default function AttendancePage() {
       {/* ------------------------------------------------------ POINTEUSE */}
       {tab === 'device' && (
         <div className="grid grid-cols-1 xl:grid-cols-2 gap-4">
+          <ConnectionDiagnostic link={link} bridge={bridge} statusRpc={statusRpc} devicesError={devicesError} />
+
           <section className="rounded-2xl border border-gold/15 bg-vanilla/30 p-4 space-y-3">
             <h3 className="font-semibold text-text-primary flex items-center gap-2"><Wifi size={16} className="text-gold" /> Pointeuses</h3>
             {devices.length === 0 ? (
@@ -351,12 +368,18 @@ export default function AttendancePage() {
                 Aucune pointeuse n'a encore contacté la passerelle. Suivez le guide de connexion (README › Pointeuse).
               </p>
             ) : devices.map((d) => {
-              const on = d.lastSeen && Date.now() - new Date(d.lastSeen).getTime() < ONLINE_MS;
+              const seenByBridge = link.bridgeOnline
+                && (bridge?.info?.devices ?? []).some((x) => x.sn === d.sn && x.agoS * 1000 < ONLINE_MS);
+              const on = isRecent(d.lastSeen, changedAt[d.sn]) || seenByBridge || (online && devices.length === 1);
+              const age = ageMs(d.lastSeen);
               return (
                 <div key={d.sn} className="rounded-xl border border-gold/15 bg-chocolate px-3 py-2 text-sm flex flex-wrap items-center gap-2">
                   <Badge variant={on ? 'success' : 'warning'}>{on ? 'En ligne' : 'Hors ligne'}</Badge>
                   <b>{d.sn}</b>
-                  <span className="text-text-muted text-xs">IP {d.ip || '—'} · vue {d.lastSeen ? formatDateTime(d.lastSeen) : '—'}</span>
+                  <span className="text-text-muted text-xs">
+                    IP {d.ip || '—'} · vue {d.lastSeen ? formatDateTime(d.lastSeen) : '—'}
+                    {d.lastSeen && serverClockKnown() && age !== null ? ` (il y a ${formatAge(age)})` : ''}
+                  </span>
                 </div>
               );
             })}
@@ -438,6 +461,128 @@ export default function AttendancePage() {
         message="L'ancien jeton cessera de fonctionner : la passerelle devra être reconfigurée avec le nouveau."
       />
     </div>
+  );
+}
+
+/** Où la connexion est-elle coupée, et que faire ? */
+function ConnectionDiagnostic({ link, bridge, statusRpc, devicesError }: {
+  link: PointeuseLink;
+  bridge: AttendanceBridge | null;
+  statusRpc: boolean;
+  devicesError: string;
+}) {
+  const info = bridge?.info ?? null;
+  const serverIp = info?.serverIp || '192.168.1.50';
+  const port = info?.port ?? 8090;
+  const deviceIp = info?.deviceIp || '192.168.1.201';
+  // écart de l'horloge de CE PC avec le serveur (+ : PC en avance)
+  const skewMin = serverClockKnown() ? Math.round(-serverClockOffsetMs() / 60_000) : 0;
+  // durée affichée seulement si l'heure du serveur est connue (sinon elle dépendrait de ce PC)
+  const since = (ms: number | null) => (serverClockKnown() && ms !== null && ms > 0 ? ` depuis ${formatAge(ms)}` : '');
+
+  const checkDevice = (
+    <>
+      <b>Pointeuse ↔ PC</b> : pointeuse allumée, câble réseau branché des deux côtés ; sur la pointeuse,
+      Menu › COMM. › Ethernet : IP {deviceIp} ; Menu › COMM. › Serveur Cloud (ADMS) : adresse {serverIp},
+      port {port}, HTTPS / proxy / nom de domaine désactivés, puis redémarrez-la. Sur le PC, relancez
+      <b> connecter-pointeuse.bat</b> (adresse {serverIp} et pare-feu).
+    </>
+  );
+  const checkBridge = (
+    <>
+      <b>PC ↔ internet</b> : le PC relié à la pointeuse est allumé, la session Windows ouverte, la fenêtre
+      « Passerelle pointeuse » ouverte (sinon <b>lancer-pointeuse.bat</b>) et le PC a internet. Sur ce PC,
+      ouvrez <b>http://localhost:8090</b> : la page indique l'erreur exacte (jeton invalide, internet…) et
+      permet de recoller le jeton.
+    </>
+  );
+
+  let title = '';
+  const items: ReactNode[] = [];
+  switch (link.state) {
+    case 'online':
+      break;
+    case 'device':
+      title = `La passerelle du PC fonctionne, mais la pointeuse ne la contacte plus${since(link.deviceAgeMs)}.`;
+      if (info?.serverIpOk === false) {
+        items.push(
+          <>L'adresse <b>{serverIp}</b> saisie sur la pointeuse n'est plus celle du PC (adresses actuelles du PC :
+            {' '}<b>{info.ips?.join(', ') || 'aucune'}</b>). Relancez <b>connecter-pointeuse.bat</b> sur le PC (en administrateur)
+            pour lui redonner {serverIp}, ou saisissez l'adresse actuelle du PC sur la pointeuse (Serveur Cloud / ADMS).</>,
+        );
+      }
+      if (info?.deviceReachable === false) {
+        items.push(
+          <>La pointeuse <b>{deviceIp}</b> ne répond pas sur le réseau : vérifiez qu'elle est allumée, le câble
+            (voyant de la prise réseau) et son adresse (Menu › COMM. › Ethernet : {deviceIp}).</>,
+        );
+      } else if (info?.deviceReachable === true) {
+        items.push(
+          <>La pointeuse <b>{deviceIp}</b> répond sur le réseau mais n'appelle pas la passerelle : Menu › COMM. ›
+            Serveur Cloud (ADMS) : adresse <b>{serverIp}</b>, port <b>{port}</b>, HTTPS / proxy désactivés, puis
+            redémarrez la pointeuse. Si rien ne change, relancez <b>connecter-pointeuse.bat</b> (pare-feu).</>,
+        );
+      }
+      if (!items.length) items.push(checkDevice);
+      break;
+    case 'bridge':
+      title = `La passerelle (PC relié à la pointeuse) ne donne plus signe de vie${since(link.bridgeAgeMs)}.`;
+      items.push(checkBridge);
+      break;
+    case 'offline':
+      title = `Pointeuse hors ligne${since(link.deviceAgeMs)}. Vérifiez dans l'ordre :`;
+      items.push(checkBridge, checkDevice);
+      if (statusRpc && !bridge?.lastSeen) {
+        items.push(<>La passerelle installée sur le PC est une ancienne version : mettez à jour le dossier de
+          l'application sur ce PC puis relancez <b>lancer-pointeuse.bat</b> (diagnostic précis).</>);
+      }
+      break;
+    case 'never':
+      title = "Aucune pointeuse n'a encore contacté la passerelle.";
+      items.push(checkBridge, checkDevice);
+      break;
+  }
+  if (!statusRpc && link.state !== 'online') {
+    items.push(<>Diagnostic détaillé : exécutez <b>supabase/parts/16_pointeuse_connexion.sql</b> dans Supabase ›
+      SQL Editor, puis mettez à jour la passerelle sur le PC de la pointeuse.</>);
+  }
+
+  const notes: ReactNode[] = [];
+  if (devicesError) notes.push(<>Lecture des pointeuses impossible : {devicesError}</>);
+  if (Math.abs(skewMin) >= 2) {
+    notes.push(
+      <>L'horloge de ce PC est {skewMin > 0 ? 'en avance' : 'en retard'} de {formatAge(Math.abs(skewMin) * 60_000)} sur
+        le serveur (l'état affiché en tient compte). Corrigez la date, l'heure et le fuseau horaire de Windows
+        (Paramètres › Heure et langue : réglage automatique, fuseau (UTC+01:00)).</>,
+    );
+  }
+
+  const bridgeLine = info && (
+    <p className="text-xs text-text-muted">
+      Passerelle {info.version ? `v${info.version}` : ''} · PC {info.ips?.join(', ') || '—'} · port {port}
+      {link.bridgeAgeMs !== null ? ` · signal il y a ${formatAge(link.bridgeAgeMs)}` : ''}
+    </p>
+  );
+
+  if (link.state === 'online') {
+    return (
+      <section className="rounded-2xl border border-pistachio/30 bg-pistachio/5 p-4 space-y-1 xl:col-span-2">
+        <h3 className="font-semibold text-pistachio flex items-center gap-2"><Wifi size={16} /> Pointeuse connectée</h3>
+        {bridgeLine}
+        {notes.map((n, i) => <p key={i} className="text-xs text-caramel">{n}</p>)}
+      </section>
+    );
+  }
+  return (
+    <section className="rounded-2xl border border-caramel/40 bg-caramel/10 p-4 space-y-2 xl:col-span-2">
+      <h3 className="font-semibold text-caramel flex items-center gap-2"><Stethoscope size={16} /> Diagnostic de connexion</h3>
+      <p className="text-sm font-semibold text-text-primary">{title}</p>
+      <ul className="list-disc pl-5 space-y-1.5 text-sm text-text-secondary">
+        {items.map((it, i) => <li key={i}>{it}</li>)}
+      </ul>
+      {bridgeLine}
+      {notes.map((n, i) => <p key={i} className="text-xs text-caramel">{n}</p>)}
+    </section>
   );
 }
 

@@ -79,9 +79,12 @@ connexion de la pointeuse, paramètres (horaires, tolérances, jours de repos, r
 Chaque employé a un bouton **Pointage** (heure et minute d'entrée / de sortie de chaque jour,
 retards, départs anticipés, heures sup., absences) et la **Paie** peut se calculer avec la pointeuse.
 
-1. **SQL** : exécutez [`supabase/parts/10_pointeuse.sql`](supabase/parts/10_pointeuse.sql).
-2. **Jeton** : application › Pointage › onglet *Pointeuse* › *Copier* le jeton, puis collez-le dans
-   `pointeuse/config.json` (`"token": "…"`). Port par défaut : **8090**.
+1. **SQL** : exécutez [`supabase/parts/10_pointeuse.sql`](supabase/parts/10_pointeuse.sql), puis
+   [`supabase/parts/16_pointeuse_connexion.sql`](supabase/parts/16_pointeuse_connexion.sql) (état de la
+   connexion calculé à l'heure du serveur + diagnostic de la passerelle).
+2. **Jeton** : application › Pointage › onglet *Pointeuse* › *Copier* le jeton, puis collez-le sur la
+   page http://localhost:8090 du PC de la pointeuse (ou dans `pointeuse/config.json`, `"token": "…"`).
+   Port par défaut : **8090**.
 3. **Installation** (une seule fois) : double-cliquez `installer-pointeuse.bat` et acceptez la
    demande administrateur — ouvre le port 8090 du pare-feu et crée le démarrage automatique.
 4. **Lancer** : `lancer-pointeuse.bat` (démarre aussi automatiquement à l'ouverture de session ;
@@ -92,3 +95,21 @@ retards, départs anticipés, heures sup., absences) et la **Paie** peut se calc
 6. **Employés** : Employés › Modifier › *N° pointeuse* (= ID utilisateur sur la pointeuse) ;
    enregistrer l'empreinte sur la pointeuse (Menu › Utilisateurs › Nouvel utilisateur, même ID) ou
    à distance (bouton *Enregistrer l'empreinte à distance*).
+
+### « Pointeuse hors ligne » : que faire ?
+
+« En ligne » = la pointeuse a contacté la passerelle il y a moins de 3 minutes. L'âge est calculé à
+l'heure du **serveur** : une horloge de PC décalée n'affiche plus la pointeuse hors ligne à tort.
+Cliquez sur le badge (ou l'onglet *Pointeuse*) : le **Diagnostic de connexion** indique quel maillon
+est coupé et quoi faire :
+
+- **Passerelle (PC) hors ligne** — le PC relié à la pointeuse est éteint, la fenêtre « Passerelle
+  pointeuse » est fermée (`lancer-pointeuse.bat`), le PC n'a plus internet ou le jeton est invalide.
+  Sur ce PC, la page http://localhost:8090 donne l'erreur exacte et permet de recoller le jeton.
+- **Pointeuse hors ligne (passerelle OK)** — la pointeuse n'appelle plus le PC : câble, IP de la
+  pointeuse, adresse du serveur ADMS, adresse du PC changée, pare-feu. Relancez
+  `connecter-pointeuse.bat` (il garde la passerelle internet de la carte réseau si elle en a une).
+- `tester-pointeuse.bat` affiche le même diagnostic côté PC.
+
+Après une mise à jour de l'application, mettez aussi à jour le dossier sur le PC de la pointeuse
+puis relancez `lancer-pointeuse.bat` (ou `connecter-pointeuse.bat`).

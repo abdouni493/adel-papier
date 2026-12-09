@@ -22,11 +22,41 @@ Write-Host "Carte trouvee : $($carte.Name) ($($carte.InterfaceDescription))"
 
 # --- 2. IP fixe sur cette carte ---
 Titre "2/5 IP fixe $pcIp sur '$($carte.Name)'"
-netsh interface ip set address name="$($carte.Name)" static $pcIp 255.255.255.0 | Out-Host
+# Si cette carte mene aussi a internet (box / routeur 192.168.1.x), on GARDE sa passerelle et
+# ses DNS : sinon le PC perd internet, la passerelle ne joint plus Supabase et l'application
+# affiche la pointeuse "hors ligne" alors que le cable est bon.
+$cfg = Get-NetIPConfiguration -InterfaceIndex $carte.ifIndex -ErrorAction SilentlyContinue
+$gw  = $cfg.IPv4DefaultGateway | Select-Object -First 1 -ExpandProperty NextHop
+$dns = @($cfg.DNSServer | Where-Object { $_.AddressFamily -eq 2 } | ForEach-Object { $_.ServerAddresses } | Where-Object { $_ })
+if ($gw -and $gw -ne '0.0.0.0' -and $gw -like '192.168.1.*') {
+  Write-Host "Cette carte sert aussi a internet (passerelle $gw) : passerelle et DNS conserves." -ForegroundColor Yellow
+  netsh interface ip set address name="$($carte.Name)" static $pcIp 255.255.255.0 $gw 1 | Out-Host
+  if ($dns.Count -eq 0) { $dns = @($gw) }
+  netsh interface ip set dnsservers name="$($carte.Name)" static $($dns[0]) primary validate=no | Out-Host
+  for ($i = 1; $i -lt $dns.Count; $i++) {
+    netsh interface ip add dnsservers name="$($carte.Name)" $($dns[$i]) index=$($i + 1) validate=no | Out-Host
+  }
+} elseif ($gw -and $gw -ne '0.0.0.0') {
+  Write-Host "[!] Cette carte est reliee au reseau $gw (pas 192.168.1.x) : son adresse n'est pas modifiee." -ForegroundColor Red
+  Write-Host '    Branchez la pointeuse directement sur le PC, ou mettez-la sur ce reseau et saisissez'
+  Write-Host '    sur la pointeuse (Serveur Cloud / ADMS) l adresse actuelle du PC.'
+} else {
+  netsh interface ip set address name="$($carte.Name)" static $pcIp 255.255.255.0 | Out-Host
+}
 Start-Sleep -Seconds 4
 $ip = (Get-NetIPAddress -InterfaceIndex $carte.ifIndex -AddressFamily IPv4 -ErrorAction SilentlyContinue).IPAddress
 if ($ip -contains $pcIp) { Write-Host "OK : $pcIp" -ForegroundColor Green }
 else { Write-Host "[!] IP actuelle : $ip (attendu $pcIp)" -ForegroundColor Red }
+
+# Une autre carte (Wi-Fi...) sur le meme reseau 192.168.1.x peut "voler" le trafic vers la
+# pointeuse : on force le chemin par le cable avec une route directe permanente.
+$autres = @(Get-NetIPAddress -AddressFamily IPv4 -ErrorAction SilentlyContinue |
+  Where-Object { $_.InterfaceIndex -ne $carte.ifIndex -and $_.IPAddress -like '192.168.1.*' })
+if ($autres.Count -gt 0 -and $ip -contains $pcIp) {
+  Write-Host "Autre carte sur 192.168.1.x ($($autres[0].InterfaceAlias) : $($autres[0].IPAddress)) : route directe vers $deviceIp par le cable." -ForegroundColor Yellow
+  route delete $deviceIp | Out-Null
+  route -p add $deviceIp mask 255.255.255.255 $pcIp if $($carte.ifIndex) metric 1 | Out-Host
+}
 
 # --- 3. Pare-feu ---
 Titre "3/5 Pare-feu : port $port"

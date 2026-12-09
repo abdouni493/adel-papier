@@ -523,6 +523,30 @@ export interface AttendanceDevice {
   lastPunchAt: string | null;
 }
 
+/** Diagnostic envoyé chaque minute par la passerelle (pointeuse/bridge.mjs). */
+export interface AttendanceBridgeInfo {
+  version?: string;
+  port?: number;
+  /** adresses IPv4 du PC de la passerelle */
+  ips?: string[];
+  /** adresse du PC saisie sur la pointeuse (Serveur Cloud / ADMS) */
+  serverIp?: string;
+  /** false : cette adresse n'est pas (plus) celle du PC */
+  serverIpOk?: boolean;
+  deviceIp?: string;
+  /** la pointeuse répond-elle sur le réseau ? null = pas testé (elle appelle la passerelle) */
+  deviceReachable?: boolean | null;
+  /** secondes depuis la dernière requête d'une pointeuse (horloge de la passerelle) */
+  lastDeviceRequestS?: number | null;
+  devices?: { sn: string; ip: string; agoS: number }[];
+}
+
+/** État de la passerelle (supabase/parts/16_pointeuse_connexion.sql). */
+export interface AttendanceBridge {
+  lastSeen: string | null;
+  info: AttendanceBridgeInfo | null;
+}
+
 export interface AttendanceCommand {
   id: number;
   deviceSn: string;

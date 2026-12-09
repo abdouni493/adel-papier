@@ -1,11 +1,12 @@
 /* eslint-disable @typescript-eslint/no-explicit-any */
 import { create } from 'zustand';
 import type {
-  AttendanceCommand, AttendanceDevice, AttendancePunch, AttendanceSettings,
+  AttendanceBridge, AttendanceCommand, AttendanceDevice, AttendancePunch, AttendanceSettings,
 } from '@/types';
-import { supabase } from '@/lib/supabase';
+import { setServerClock, supabase } from '@/lib/supabase';
 import { save } from '@/lib/persist';
 import { DEFAULT_ATTENDANCE_SETTINGS } from '@/lib/attendance';
+import { BRIDGE_KEY, parseTimestamp } from '@/lib/pointeuseStatus';
 
 /* Pointeuse ZKTeco — supabase/parts/10_pointeuse.sql */
 
@@ -53,6 +54,14 @@ interface AttendanceState {
   settings: AttendanceSettings;
   devices: AttendanceDevice[];
   commands: AttendanceCommand[];
+  /** état de la passerelle — null : SQL 16_pointeuse_connexion.sql absent */
+  bridge: AttendanceBridge | null;
+  /** false tant que la RPC pointeuse_status (SQL 16) n'existe pas */
+  statusRpc: boolean;
+  /** instant LOCAL (Date.now) où le « dernier contact » d'une pointeuse / de la passerelle a changé */
+  changedAt: Record<string, number>;
+  /** dernière erreur de lecture des pointeuses ('' si aucune) */
+  devicesError: string;
   loadMeta: () => Promise<void>;
   /** pointages entre deux dates incluses (AAAA-MM-JJ), d'un employé ou de tous */
   fetchPunches: (from: string, to: string, workerId?: string) => Promise<AttendancePunch[]>;
@@ -70,22 +79,65 @@ export const useAttendanceStore = create<AttendanceState>()((set, get) => ({
   settings: DEFAULT_ATTENDANCE_SETTINGS,
   devices: [],
   commands: [],
+  bridge: null,
+  statusRpc: false,
+  changedAt: {},
+  devicesError: '',
 
   loadMeta: async () => {
-    const [s, d, c] = await Promise.all([
+    const status = async () => {
+      const sentAt = Date.now();
+      const r = await supabase.rpc('pointeuse_status');
+      return { ...r, sentAt, receivedAt: Date.now() };
+    };
+    const [s, d, c, st] = await Promise.all([
       supabase.from('attendance_settings').select('*').eq('id', 1).maybeSingle(),
       supabase.from('attendance_devices').select('*').order('last_seen', { ascending: false }),
       supabase.from('attendance_commands').select('*').order('id', { ascending: false }).limit(50),
+      status(),
     ]);
     if (s.error && /does not exist|schema cache|PGRST205|42P01/i.test(s.error.message)) {
       set({ ready: false });
       return;
     }
+
+    const prev = get();
+
+    // heure exacte du serveur + état de la passerelle (SQL 16)
+    let bridge = prev.bridge;
+    let statusRpc = prev.statusRpc;
+    if (!st.error && st.data) {
+      const j = st.data as any;
+      const serverMs = parseTimestamp(j.server_now);
+      if (serverMs !== null) setServerClock(serverMs, st.sentAt, st.receivedAt);
+      bridge = { lastSeen: j.bridge_last_seen ?? null, info: j.bridge_info ?? null };
+      statusRpc = true;
+    } else if (st.error && /PGRST202|Could not find the function|42883|permission denied/i.test(`${st.error.code ?? ''} ${st.error.message}`)) {
+      bridge = null; // SQL 16 pas encore exécuté (ou pas le droit) : calcul de secours
+      statusRpc = false;
+    } // autre erreur (réseau…) : on garde l'état précédent
+
+    // une erreur passagère ne doit pas vider la liste (sinon « hors ligne » à tort)
+    const devices = d.error ? prev.devices : (d.data ?? []).map(toDevice);
+    // « dernier contact » qui change sous nos yeux = en ligne, quelle que soit l'horloge du PC
+    const changedAt = { ...prev.changedAt };
+    for (const dev of devices) {
+      const old = prev.devices.find((x) => x.sn === dev.sn);
+      if (old && dev.lastSeen && old.lastSeen !== dev.lastSeen) changedAt[dev.sn] = Date.now();
+    }
+    if (bridge?.lastSeen && prev.bridge?.lastSeen && prev.bridge.lastSeen !== bridge.lastSeen) {
+      changedAt[BRIDGE_KEY] = Date.now();
+    }
+
     set({
       ready: true,
-      settings: s.data ? toSettings(s.data) : DEFAULT_ATTENDANCE_SETTINGS,
-      devices: (d.data ?? []).map(toDevice),
-      commands: (c.data ?? []).map(toCommand),
+      settings: s.error ? prev.settings : s.data ? toSettings(s.data) : DEFAULT_ATTENDANCE_SETTINGS,
+      devices,
+      commands: c.error ? prev.commands : (c.data ?? []).map(toCommand),
+      bridge,
+      statusRpc,
+      changedAt,
+      devicesError: d.error ? d.error.message : '',
     });
   },
 
